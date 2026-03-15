@@ -146,11 +146,36 @@ export default function GameRoom({ params }) {
   useEffect(() => {
     const initGame = async () => {
       if (isHost) {
-        // Host creates the game (already done in home page)
-        await fetchGameState();
+        // Try to fetch existing game, create if doesn't exist
+        const existingGame = await fetchGameState();
+        if (!existingGame) {
+          // Game doesn't exist (page reload or serverless reset), create it
+          console.log('Game not found, creating new game...');
+          try {
+            const res = await fetch('/api/game', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ playerName })
+            });
+            if (res.ok) {
+              const data = await res.json();
+              // Verify the room code matches
+              if (data.roomCode !== roomCode) {
+                console.warn('Room code mismatch, using existing URL room code');
+              }
+              await fetchGameState();
+            }
+          } catch (err) {
+            console.error('Failed to create game:', err);
+            setError('Failed to initialize game');
+          }
+        }
       } else {
         // Guest joins the game
-        await sendToServer('join', { playerName });
+        const result = await sendToServer('join', { playerName });
+        if (!result) {
+          setError('Failed to join game. Room may not exist.');
+        }
       }
     };
 

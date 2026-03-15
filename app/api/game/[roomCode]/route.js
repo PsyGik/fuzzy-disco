@@ -1,8 +1,5 @@
 import { NextResponse } from 'next/server';
-
-// Import the games Map from the parent route
-// Since we're in serverless, we need to share state
-const games = global.games || (global.games = new Map());
+import { getGame, setGame } from '@/lib/redis';
 
 function countMatches(secret, guess) {
   const secretDigits = secret.split('');
@@ -24,18 +21,22 @@ function countMatches(secret, guess) {
 
 export async function GET(request, { params }) {
   const { roomCode } = await params;
-  const game = games.get(roomCode);
+  const game = await getGame(roomCode);
+
+  console.log(`[API] GET /api/game/${roomCode}`);
 
   if (!game) {
+    console.log(`[API] Game ${roomCode} not found in Redis`);
     return NextResponse.json({ error: 'Game not found' }, { status: 404 });
   }
 
+  console.log(`[API] Returning game ${roomCode} from Redis`);
   return NextResponse.json(game);
 }
 
 export async function POST(request, { params }) {
   const { roomCode } = await params;
-  const game = games.get(roomCode);
+  const game = await getGame(roomCode);
 
   if (!game) {
     return NextResponse.json({ error: 'Game not found' }, { status: 404 });
@@ -98,7 +99,7 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
   }
 
-  games.set(roomCode, game);
+  await setGame(roomCode, game);
   return NextResponse.json(game);
 }
 
