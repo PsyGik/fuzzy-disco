@@ -14,20 +14,30 @@ export default function GameRoom({ params }) {
 
   const peerRef = useRef(null);
   const connectionRef = useRef(null);
+  const pollingIntervalRef = useRef(null);
+  const p2pTimeoutRef = useRef(null);
 
-  const [connected, setConnected] = useState(false);
-  const [opponentName, setOpponentName] = useState('');
+  const [gameState, setGameState] = useState(null);
+  const [p2pConnected, setP2pConnected] = useState(false);
+  const [usingFallback, setUsingFallback] = useState(false);
   const [mySecret, setMySecret] = useState('');
-  const [secretSet, setSecretSet] = useState(false);
-  const [opponentReady, setOpponentReady] = useState(false);
   const [guess, setGuess] = useState('');
   const [error, setError] = useState('');
-  const [myTurn, setMyTurn] = useState(isHost); // Host goes first
-  const [myGuesses, setMyGuesses] = useState([]);
-  const [opponentGuesses, setOpponentGuesses] = useState([]);
-  const [winner, setWinner] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [shakeGuess, setShakeGuess] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState('Initializing...');
+  const [connectionStatus, setConnectionStatus] = useState('Connecting...');
+
+  // Get or create persistent peer ID from localStorage
+  const getPeerId = () => {
+    if (typeof window === 'undefined') return null;
+    const storageKey = `peer_${roomCode}_${isHost ? 'host' : 'guest'}`;
+    let peerId = localStorage.getItem(storageKey);
+    if (!peerId) {
+      peerId = isHost ? roomCode : `${roomCode}_guest`;
+      localStorage.setItem(storageKey, peerId);
+    }
+    return peerId;
+  };
 
   // Count matching digits (unique, position-independent)
   const countMatches = (secret, guess) => {
@@ -42,70 +52,128 @@ export default function GameRoom({ params }) {
     return matches;
   };
 
-  // Send data to peer
-  const sendToPeer = (data) => {
-    if (connectionRef.current && connectionRef.current.open) {
-      connectionRef.current.send(data);
+  // Fetch game state from server
+  const fetchGameState = async () => {
+    try {
+      const res = await fetch(`/api/game/${roomCode}`);
+      if (res.ok) {
+        const data = await res.json();
+        setGameState(data);
+        setLoading(false);
+        return data;
+      } else {
+        setError('Game not found');
+        setLoading(false);
+        return null;
+      }
+    } catch (err) {
+      console.error('Error fetching game state:', err);
+      return null;
     }
   };
 
-  // Handle incoming peer messages
-  const handlePeerData = (data) => {
-    console.log('Received:', data);
+  // Send game action to server
+  const sendToServer = async (action, data) => {
+    try {
+      const res = await fetch(`/api/game/${roomCode}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, playerId: isHost ? 'player1' : 'player2', data })
+      });
+      if (res.ok) {
+        const updatedGame = await res.json();
+        setGameState(updatedGame);
+        return updatedGame;
+      } else {
+        const errorData = await res.json();
+        setError(errorData.error);
+        return null;
+      }
+    } catch (err) {
+      console.error('Error sending to server:', err);
+      setError('Connection error');
+      return null;
+    }
+  };
+
+  // Send data via P2P
+  const sendToPeer = (data) => {
+    if (connectionRef.current && connectionRef.current.open) {
+      console.log('Sending via P2P:', data);
+      connectionRef.current.send(data);
+      return true;
+    }
+    return false;
+  };
+
+  // Handle incoming P2P messages
+  const handlePeerData = async (data) => {
+    console.log('Received P2P:', data);
 
     switch (data.type) {
       case 'hello':
-        setOpponentName(data.name);
-        setConnected(true);
-        setConnectionStatus('Connected!');
-        // Send back our name
+        setConnectionStatus('P2P Connected!');
+        setP2pConnected(true);
+        if (p2pTimeoutRef.current) {
+          clearTimeout(p2pTimeoutRef.current);
+        }
         sendToPeer({ type: 'hello', name: playerName });
         break;
 
-      case 'secretSet':
-        setOpponentReady(true);
-        break;
-
-      case 'guess':
-        const matches = countMatches(mySecret, data.guess);
-        const isExact = mySecret === data.guess;
-
-        // Add to opponent's guesses
-        setOpponentGuesses(prev => [...prev, { guess: data.guess, matches }]);
-
-        // Send result back
-        sendToPeer({
-          type: 'guessResult',
-          guess: data.guess,
-          matches,
-          isExact
-        });
-
-        if (isExact) {
-          setWinner('opponent');
-        } else {
-          setMyTurn(true); // Now it's my turn
-        }
-        break;
-
-      case 'guessResult':
-        // Update my guess with the result
-        setMyGuesses(prev => [...prev, { guess: data.guess, matches: data.matches }]);
-
-        if (data.isExact) {
-          setWinner('me');
-        } else {
-          setMyTurn(false); // Now it's opponent's turn
+      case 'stateSync':
+        // Sync state from peer (faster than polling)
+        if (data.gameState) {
+          setGameState(data.gameState);
         }
         break;
     }
   };
 
-  // Initialize PeerJS
+  // Sync action to both P2P and server
+  const syncAction = async (action, data) => {
+    // Always send to server for persistence
+    const updatedState = await sendToServer(action, data);
+
+    // Try to send via P2P if connected (for instant updates)
+    if (p2pConnected && updatedState) {
+      sendToPeer({ type: 'stateSync', gameState: updatedState });
+    }
+
+    return updatedState;
+  };
+
+  // Initialize game state and join room
+  useEffect(() => {
+    const initGame = async () => {
+      if (isHost) {
+        // Host creates the game (already done in home page)
+        await fetchGameState();
+      } else {
+        // Guest joins the game
+        await sendToServer('join', { playerName });
+      }
+    };
+
+    initGame();
+  }, []);
+
+  // Initialize PeerJS with localStorage persistence
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const peer = new Peer(isHost ? roomCode : undefined, {
+    const peerId = getPeerId();
+    console.log('Initializing peer with ID:', peerId);
+
+    // Set timeout to fallback to server polling if P2P fails
+    p2pTimeoutRef.current = setTimeout(() => {
+      if (!p2pConnected) {
+        console.log('P2P timeout, using server fallback');
+        setUsingFallback(true);
+        setConnectionStatus('Using server sync');
+      }
+    }, 10000); // 10 second timeout
+
+    const peer = new Peer(peerId, {
       debug: 2
     });
 
@@ -113,56 +181,86 @@ export default function GameRoom({ params }) {
 
     peer.on('open', (id) => {
       console.log('My peer ID:', id);
-      setConnectionStatus(isHost ? 'Waiting for opponent...' : 'Connecting...');
+      setConnectionStatus(isHost ? 'Waiting for opponent...' : 'Connecting to peer...');
 
       if (!isHost) {
-        // Guest connects to host
-        const conn = peer.connect(roomCode);
+        // Guest connects to host's peer ID
+        const hostPeerId = roomCode;
+        console.log('Connecting to host:', hostPeerId);
+        const conn = peer.connect(hostPeerId);
         connectionRef.current = conn;
 
         conn.on('open', () => {
-          console.log('Connected to host');
-          setConnected(true);
-          setConnectionStatus('Connected!');
+          console.log('P2P Connected to host');
+          setP2pConnected(true);
+          setConnectionStatus('P2P Connected!');
+          if (p2pTimeoutRef.current) {
+            clearTimeout(p2pTimeoutRef.current);
+          }
           conn.send({ type: 'hello', name: playerName });
         });
 
         conn.on('data', handlePeerData);
 
         conn.on('close', () => {
-          setConnectionStatus('Connection lost');
-          setConnected(false);
+          console.log('P2P connection closed');
+          setConnectionStatus('P2P lost, using server');
+          setP2pConnected(false);
+          setUsingFallback(true);
+        });
+
+        conn.on('error', (err) => {
+          console.error('Connection error:', err);
+          setP2pConnected(false);
+          setUsingFallback(true);
         });
       }
     });
 
     if (isHost) {
       peer.on('connection', (conn) => {
-        console.log('Incoming connection');
+        console.log('Incoming P2P connection');
         connectionRef.current = conn;
 
         conn.on('open', () => {
-          console.log('Guest connected');
-          setConnected(true);
-          setConnectionStatus('Connected!');
+          console.log('Guest connected via P2P');
+          setP2pConnected(true);
+          setConnectionStatus('P2P Connected!');
+          if (p2pTimeoutRef.current) {
+            clearTimeout(p2pTimeoutRef.current);
+          }
         });
 
         conn.on('data', handlePeerData);
 
         conn.on('close', () => {
-          setConnectionStatus('Connection lost');
-          setConnected(false);
+          console.log('P2P connection closed');
+          setConnectionStatus('P2P lost, using server');
+          setP2pConnected(false);
+          setUsingFallback(true);
+        });
+
+        conn.on('error', (err) => {
+          console.error('Connection error:', err);
+          setP2pConnected(false);
+          setUsingFallback(true);
         });
       });
     }
 
     peer.on('error', (err) => {
       console.error('Peer error:', err);
-      setError(`Connection error: ${err.type}`);
-      setConnectionStatus('Connection error');
+      setConnectionStatus('P2P failed, using server');
+      setUsingFallback(true);
+      if (p2pTimeoutRef.current) {
+        clearTimeout(p2pTimeoutRef.current);
+      }
     });
 
     return () => {
+      if (p2pTimeoutRef.current) {
+        clearTimeout(p2pTimeoutRef.current);
+      }
       if (connectionRef.current) {
         connectionRef.current.close();
       }
@@ -170,18 +268,33 @@ export default function GameRoom({ params }) {
     };
   }, []);
 
-  const setSecretNumber = () => {
+  // Server polling fallback
+  useEffect(() => {
+    if (!p2pConnected || usingFallback) {
+      console.log('Starting server polling...');
+      pollingIntervalRef.current = setInterval(async () => {
+        await fetchGameState();
+      }, 1500); // Poll every 1.5 seconds
+
+      return () => {
+        if (pollingIntervalRef.current) {
+          clearInterval(pollingIntervalRef.current);
+        }
+      };
+    }
+  }, [p2pConnected, usingFallback]);
+
+  const setSecretNumber = async () => {
     if (mySecret.length !== 4 || !/^\d{4}$/.test(mySecret)) {
       setError('Please enter exactly 4 digits');
       return;
     }
 
-    setSecretSet(true);
     setError('');
-    sendToPeer({ type: 'secretSet' });
+    await syncAction('setSecret', { secret: mySecret, playerName });
   };
 
-  const submitGuess = () => {
+  const submitGuess = async () => {
     if (guess.length !== 4 || !/^\d{4}$/.test(guess)) {
       setError('Please enter exactly 4 digits');
       setShakeGuess(true);
@@ -189,19 +302,33 @@ export default function GameRoom({ params }) {
       return;
     }
 
-    if (!myTurn) {
+    const playerId = isHost ? 'player1' : 'player2';
+    const currentTurn = gameState?.currentTurn;
+
+    if (currentTurn !== playerId) {
       setError('Not your turn!');
       setShakeGuess(true);
       setTimeout(() => setShakeGuess(false), 500);
       return;
     }
 
-    // Send guess to opponent
-    sendToPeer({ type: 'guess', guess });
+    await syncAction('guess', { guess });
     setGuess('');
     setError('');
   };
 
+  // Derived state from gameState
+  const playerId = isHost ? 'player1' : 'player2';
+  const opponentId = isHost ? 'player2' : 'player1';
+  const myPlayer = gameState?.[playerId];
+  const opponent = gameState?.[opponentId];
+  const secretSet = myPlayer?.ready || false;
+  const opponentReady = opponent?.ready || false;
+  const opponentName = opponent?.name || 'Opponent';
+  const myTurn = gameState?.currentTurn === playerId;
+  const myGuesses = gameState?.guesses?.filter(g => g.player === playerId) || [];
+  const opponentGuesses = gameState?.guesses?.filter(g => g.player === opponentId) || [];
+  const winner = gameState?.winner;
   const bothReady = secretSet && opponentReady;
 
   return (
@@ -214,7 +341,7 @@ export default function GameRoom({ params }) {
             👤 {playerName} {isHost ? '(Host)' : '(Guest)'}
           </div>
           <div className="connection-status" style={{
-            color: connected ? '#4facfe' : '#999',
+            color: (p2pConnected || !loading) ? '#4facfe' : '#999',
             fontSize: '0.9rem',
             marginTop: '8px'
           }}>
@@ -222,16 +349,23 @@ export default function GameRoom({ params }) {
           </div>
         </div>
 
-        {/* Waiting for opponent to connect */}
-        {!connected && (
+        {/* Loading state */}
+        {loading && (
           <div className="waiting-section pulse">
-            <h2>⏳ {isHost ? 'Waiting for opponent...' : 'Connecting to host...'}</h2>
+            <h2>⏳ Loading game...</h2>
+          </div>
+        )}
+
+        {/* Waiting for opponent to join */}
+        {!loading && !opponent?.joined && (
+          <div className="waiting-section pulse">
+            <h2>⏳ Waiting for opponent to join...</h2>
             {isHost && <p>Share this room code: <span className="code-highlight">{roomCode}</span></p>}
           </div>
         )}
 
         {/* Secret number setup */}
-        {connected && !secretSet && (
+        {!loading && opponent?.joined && !secretSet && (
           <div className="secret-section">
             <h2>🔐 Set Your Secret Number</h2>
             <p>Enter a 4-digit number (your opponent won't see this)</p>
