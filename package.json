@@ -1,0 +1,21 @@
+{
+  "name": "number-game",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "A playful multiplayer number guessing game",
+  "dependencies": {
+    "next": "^16.1.6",
+    "peerjs": "^1.5.5",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  }
+}
