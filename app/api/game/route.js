@@ -8,12 +8,25 @@ function generateRoomCode() {
 }
 
 export async function POST(request) {
+  const body = await request.json();
+  const { playerName } = body;
   const roomCode = generateRoomCode();
-  
+
   games.set(roomCode, {
     roomCode,
-    player1: { id: 'player1', secret: null, ready: false },
-    player2: { id: 'player2', secret: null, ready: false, joined: false },
+    player1: {
+      id: 'player1',
+      name: playerName || 'Player 1',
+      secret: null,
+      ready: false
+    },
+    player2: {
+      id: 'player2',
+      name: null,
+      secret: null,
+      ready: false,
+      joined: false
+    },
     currentTurn: 'player1',
     guesses: [],
     winner: null,

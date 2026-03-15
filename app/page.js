@@ -11,14 +11,33 @@ export default function Home() {
   const [error, setError] = useState('');
   const router = useRouter();
 
-  const createGame = () => {
+  const createGame = async () => {
     if (!playerName.trim()) {
       setError('Please enter your name');
       return;
     }
-    // Generate a random peer ID for the host
-    const peerId = Math.random().toString(36).substring(2, 8).toUpperCase();
-    router.push(`/game/${peerId}?name=${encodeURIComponent(playerName)}&host=true`);
+
+    setLoading(true);
+    setError('');
+
+    try {
+      const res = await fetch('/api/game', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerName })
+      });
+
+      if (!res.ok) {
+        throw new Error('Failed to create game');
+      }
+
+      const data = await res.json();
+      router.push(`/game/${data.roomCode}?name=${encodeURIComponent(playerName)}&host=true`);
+    } catch (error) {
+      console.error('Error creating game:', error);
+      setError('Failed to create game. Please try again.');
+      setLoading(false);
+    }
   };
 
   const joinGame = () => {
@@ -63,9 +82,9 @@ export default function Home() {
           <button
             className="btn btn-primary"
             onClick={createGame}
-            disabled={!playerName.trim()}
+            disabled={!playerName.trim() || loading}
           >
-            🎮 Create New Game
+            {loading ? '🎲 Creating...' : '🎮 Create New Game'}
           </button>
 
           <div className="divider">
